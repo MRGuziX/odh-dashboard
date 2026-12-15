@@ -196,6 +196,19 @@ func TestHandleResponsesEndpoint_NonStreaming(t *testing.T) {
 			wantBodySubstr: `"answer": "the answer"`,
 		},
 		{
+			name:           "promoted source passage request reaches repository",
+			body:           strings.Replace(validResponsesBody, `"embedding_model": "emb-model"`, `"embedding_model":"emb-model","autorag_run_id":"e117fe4e-8efe-47ee-925d-c54a309ec8ba","source_passages_key":"pipeline/e117fe4e-8efe-47ee-925d-c54a309ec8ba/analyze-experiment/00f7b116-3f48-49b9-8366-43bcd2cc781a/component_status/source_passages.json"`, 1),
+			repoResult:     &models.RAGResponse{Answer: "completed passage"},
+			wantStatusCode: http.StatusOK,
+			wantBodySubstr: "completed passage",
+		},
+		{
+			name:           "reject an unrelated source object",
+			body:           strings.Replace(validResponsesBody, `"embedding_model": "emb-model"`, `"embedding_model":"emb-model","source_passages_key":"documents/file.json"`, 1),
+			wantStatusCode: http.StatusBadRequest,
+			wantBodySubstr: "source_passages_key",
+		},
+		{
 			name:           "invalid json body returns 400",
 			body:           `{not valid json`,
 			repoResult:     nil,

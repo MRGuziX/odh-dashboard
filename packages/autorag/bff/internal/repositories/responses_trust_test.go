@@ -45,6 +45,7 @@ func TestResolveMaaSClientAttachesDiscoveredTrustedOrigin(t *testing.T) {
 		k8s,
 		factory,
 		repositoryGatewayResolver{origin: origin},
+		nil,
 	)
 
 	client, err := repo.resolveMaasClient(context.Background(), "ns", "maas")

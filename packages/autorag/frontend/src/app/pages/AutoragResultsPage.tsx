@@ -30,6 +30,7 @@ import { ApplicationsPage } from 'mod-arch-shared';
 import React from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import InvalidProject from '~/app/components/empty-states/InvalidProject';
+import { getResultPatterns, resolveAnalyzerPromotion } from '~/app/utilities/analyzerPromotion';
 import AutoragResults from '~/app/components/run-results/AutoragResults';
 import AutoragInputParametersPanel from '~/app/components/run-results/AutoragInputParametersPanel';
 import PlaygroundDrawerPanel from '~/app/components/run-results/PlaygroundDrawerPanel';
@@ -399,6 +400,35 @@ function AutoragResultsPage(): React.JSX.Element {
     dataUpdatedAt: pipelineRunUpdatedAt,
   } = usePipelineRunQuery(runId, namespace);
 
+  // Fetch and process AutoRAG results using custom hook
+  const {
+    patterns,
+    failedPatterns,
+    isLoading: patternsLoading,
+    isError: patternsError,
+    error: patternsLoadError,
+    refetch: refetchPatterns,
+    ragPatternsBasePath,
+  } = useAutoragResults(runId, namespace, pipelineRun);
+
+  const {
+    componentStageMap: rawComponentStageMap,
+    isLoading: componentStageMapLoading,
+    isError: componentStageMapError,
+  } = useComponentStageMap(runId, namespace, pipelineRun);
+
+  const { mergedStageMap: componentStageMap, isLoading: componentStatusesLoading } =
+    useComponentStatuses(runId, namespace, pipelineRun, rawComponentStageMap, pipelineRunUpdatedAt);
+
+  const promotion = React.useMemo(
+    () => resolveAnalyzerPromotion(componentStageMap, patterns),
+    [componentStageMap, patterns],
+  );
+  const playgroundPatterns = React.useMemo(
+    () => getResultPatterns(patterns, promotion),
+    [patterns, promotion],
+  );
+
   const { rootDir, patternGenerationDir } = useAutoragOutputDir(pipelineRun);
   const templatesOptimizationPath =
     isRunCompleted(pipelineRun?.state) && runId ? `${rootDir}/${runId}` : undefined;
@@ -418,22 +448,19 @@ function AutoragResultsPage(): React.JSX.Element {
       .id;
   }, [artifactDiscoveryFiles, artifactDiscoveryPath]);
   const artifactDirectory = artifactUuid ? `${artifactDiscoveryPath}/${artifactUuid}` : undefined;
+  const starterKitKey =
+    promotion?.starterKitKey ??
+    (artifactDirectory ? `${artifactDirectory}/starter_kit/${STARTER_KIT_FILENAME}` : undefined);
   const {
     data: starterKitFiles,
     isLoading: starterKitLoading,
     isError: starterKitError,
-  } = useS3ListFilesQuery(
-    namespace,
-    artifactDirectory ? `${artifactDirectory}/starter_kit` : undefined,
-  );
-  const starterKitKey = artifactDirectory
-    ? `${artifactDirectory}/starter_kit/${STARTER_KIT_FILENAME}`
-    : undefined;
+  } = useS3ListFilesQuery(namespace, starterKitKey?.slice(0, starterKitKey.lastIndexOf('/')));
   const hasStarterKit = Boolean(
     starterKitKey && starterKitFiles?.contents.some((object) => object.key === starterKitKey),
   );
-  const runArtifactLoading = artifactDiscoveryLoading || starterKitLoading;
-  const runArtifactListError = artifactDiscoveryError || starterKitError;
+  const runArtifactLoading = (!promotion && artifactDiscoveryLoading) || starterKitLoading;
+  const runArtifactListError = (!promotion && artifactDiscoveryError) || starterKitError;
 
   const starterKitTooltip = React.useMemo(() => {
     if (!isRunCompleted(pipelineRun?.state)) {
@@ -528,26 +555,6 @@ function AutoragResultsPage(): React.JSX.Element {
     const navState = isAutoragResultsNavigationState(location.state) ? location.state : undefined;
     fireAutoragResultsViewed(navState?.entrySource ?? 'other');
   }, [pipelineRun?.run_id, location.state]);
-
-  // Fetch and process AutoRAG results using custom hook
-  const {
-    patterns,
-    failedPatterns,
-    isLoading: patternsLoading,
-    isError: patternsError,
-    error: patternsLoadError,
-    refetch: refetchPatterns,
-    ragPatternsBasePath,
-  } = useAutoragResults(runId, namespace, pipelineRun);
-
-  const {
-    componentStageMap: rawComponentStageMap,
-    isLoading: componentStageMapLoading,
-    isError: componentStageMapError,
-  } = useComponentStageMap(runId, namespace, pipelineRun);
-
-  const { mergedStageMap: componentStageMap, isLoading: componentStatusesLoading } =
-    useComponentStatuses(runId, namespace, pipelineRun, rawComponentStageMap, pipelineRunUpdatedAt);
 
   const failedPatternsNotifiedKey = React.useRef('');
   React.useEffect(() => {
@@ -755,7 +762,7 @@ function AutoragResultsPage(): React.JSX.Element {
   // (see `onSelectPattern` below), which is not a new "open".
   const openPlaygroundForPattern = React.useCallback(
     (patternName: string): boolean => {
-      const pattern = patterns[patternName];
+      const pattern = playgroundPatterns[patternName];
       if (!pattern) {
         return false;
       }
@@ -767,14 +774,30 @@ function AutoragResultsPage(): React.JSX.Element {
         getResponsesTemplateForPattern(pattern, provider, pipelineRun?.run_id) ??
         unavailableResponsesTemplate(patternName);
 
-      const metricMean = getObjectiveMetric(pattern, contextValue.optimizationMetric)?.scores.mean;
+      const upgrade = promotion?.pattern.name === patternName ? promotion : undefined;
+      const metricMean =
+        upgrade?.validation.upgraded ??
+        getObjectiveMetric(pattern, contextValue.optimizationMetric)?.scores.mean;
       setDrawerContent({
         type: 'playground',
-        responsesTemplate,
+        responsesTemplate: upgrade
+          ? {
+              ...responsesTemplate,
+              ...(pattern.settings.generation.temperature != null && {
+                temperature: pattern.settings.generation.temperature,
+              }),
+              ...(pattern.settings.generation.max_completion_tokens != null && {
+                // eslint-disable-next-line camelcase
+                max_output_tokens: pattern.settings.generation.max_completion_tokens,
+              }),
+            }
+          : responsesTemplate,
         patternInfo: {
           patternName,
           modelId: pattern.settings?.generation?.model_id || 'N/A',
-          optimizedMetricName: metricLabel(contextValue.optimizationMetric),
+          optimizedMetricName: upgrade
+            ? `${metricLabel({ name: upgrade.objective })} (validation)`
+            : metricLabel(contextValue.optimizationMetric),
           optimizedMetricValue:
             metricMean != null && Number.isFinite(metricMean) ? metricMean : 'N/A',
           chunkMethod: pattern.settings?.chunking?.method || 'N/A',
@@ -782,7 +805,7 @@ function AutoragResultsPage(): React.JSX.Element {
       });
       return true;
     },
-    [contextValue.optimizationMetric, patterns, pipelineRun?.run_id],
+    [contextValue.optimizationMetric, playgroundPatterns, promotion, pipelineRun?.run_id],
   );
   /* eslint-enable @typescript-eslint/no-unnecessary-condition */
 
@@ -839,6 +862,12 @@ function AutoragResultsPage(): React.JSX.Element {
             ) : drawerContent?.type === 'playground' ? (
               <PlaygroundDrawerPanel
                 namespace={namespace ?? ''}
+                playgroundPatterns={playgroundPatterns}
+                sourcePassagesKey={
+                  promotion?.pattern.name === drawerContent.patternInfo.patternName
+                    ? promotion.sourcePassagesKey
+                    : undefined
+                }
                 responsesTemplate={drawerContent.responsesTemplate}
                 patternInfo={drawerContent.patternInfo}
                 onClose={handleDrawerClose}
@@ -912,7 +941,11 @@ function AutoragResultsPage(): React.JSX.Element {
                   {starterKitDownloadError}
                 </Alert>
               )}
-              <AutoragResults onTryPattern={handleTryPattern} onViewCode={handleViewCode} />
+              <AutoragResults
+                promotion={promotion}
+                onTryPattern={handleTryPattern}
+                onViewCode={handleViewCode}
+              />
             </ApplicationsPage>
           </DrawerContentBody>
         </DrawerContent>

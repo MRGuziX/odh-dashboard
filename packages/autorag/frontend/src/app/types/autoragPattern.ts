@@ -178,6 +178,7 @@ export type AutoragPatternSettings = {
     ranker_strategy?: string;
     ranker_alpha?: number;
     ranker_k?: number;
+    passage_tool?: 'select-evidence' | 'rerank-shortlist';
   };
   generation: {
     model_id: string;

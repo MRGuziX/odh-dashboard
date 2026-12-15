@@ -11,6 +11,7 @@ import AutoragResultsPage, {
   getResponsesTemplateForPattern,
   normalizeResponsesTemplate,
 } from '~/app/pages/AutoragResultsPage';
+import type { AnalyzerPromotion } from '~/app/utilities/analyzerPromotion';
 import type { AutoRAGResponsesTemplate, AutoragPattern } from '~/app/types/autoragPattern';
 
 const invalidAutoRagToolChoice: AutoRAGResponsesTemplate['tool_choice'] =
@@ -108,11 +109,27 @@ jest.mock('~/app/hooks/useComponentStageMap', () => ({
   }),
 }));
 
+const mockUseComponentStatuses = jest.fn();
 jest.mock('~/app/hooks/useComponentStatuses', () => ({
-  useComponentStatuses: () => ({
-    mergedStageMap: undefined,
-    isLoading: false,
-  }),
+  useComponentStatuses: () => mockUseComponentStatuses(),
+}));
+
+jest.mock('~/app/components/EmbeddedPlayground', () => ({
+  __esModule: true,
+  default: ({
+    additionalMetadata,
+    responsesTemplate,
+  }: {
+    additionalMetadata: Record<string, string>;
+    responsesTemplate: AutoRAGResponsesTemplate;
+  }) => (
+    <div
+      data-testid="playground-request"
+      data-index={additionalMetadata.source_passages_key}
+      data-pattern={responsesTemplate.metadata.rag_pattern_name}
+      data-run={responsesTemplate.metadata.autorag_run_id}
+    />
+  ),
 }));
 
 // Mock AutoragResults to capture context
@@ -120,7 +137,18 @@ let capturedContext: unknown = null;
 let capturedViewCodeTemplate: unknown = null;
 jest.mock('~/app/components/run-results/AutoragResults', () => ({
   __esModule: true,
-  default: ({ onViewCode }: { onViewCode?: (patternName: string) => void }) => {
+  default: ({
+    onViewCode,
+    promotion,
+    onTryPattern,
+  }: {
+    onViewCode?: (name: string) => void;
+    promotion?: AnalyzerPromotion;
+    onTryPattern: (name: string, source: string) => void;
+  }) => {
+    const PostAnalysisLeaderboard = jest.requireActual(
+      '~/app/components/run-results/PostAnalysisLeaderboard',
+    ).default;
     // eslint-disable-next-line react-hooks/rules-of-hooks
     const { useAutoragResultsContext } = jest.requireActual('~/app/context/AutoragResultsContext');
     // eslint-disable-next-line react-hooks/rules-of-hooks
@@ -128,6 +156,12 @@ jest.mock('~/app/components/run-results/AutoragResults', () => ({
     capturedContext = context;
     return (
       <div data-testid="autorag-results">
+        {promotion && (
+          <PostAnalysisLeaderboard
+            promotion={promotion}
+            onTryPattern={(name: string) => onTryPattern(name, 'resultsTable')}
+          />
+        )}
         <button data-testid="view-code-trigger" onClick={() => onViewCode?.('pattern-1')}>
           View code
         </button>
@@ -860,6 +894,7 @@ describe('AutoragResultsPage', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUseComponentStatuses.mockReturnValue({ mergedStageMap: undefined, isLoading: false });
     capturedContext = null;
     capturedViewCodeTemplate = null;
     mockUseParams.mockReturnValue({ namespace: 'test-ns', runId: 'run-123' });
@@ -914,6 +949,57 @@ describe('AutoragResultsPage', () => {
       error: undefined,
       refetch: jest.fn(),
     });
+  });
+
+  it('opens the promoted lookup in the playground after clicking its final leaderboard row', async () => {
+    const key = 'root/run-123/analyze-experiment/task/component_status/source_passages.json';
+    const starterKitKey = 'root/run-123/analyze-experiment/task/starter_kit/starter_kit.zip';
+    mockUseComponentStatuses.mockReturnValue({
+      mergedStageMap: {
+        components: [
+          {
+            id: 'analyze_experiment',
+            stages: [{ id: 'publish_results', status: 'completed' }],
+            metadata: {
+              promotion: {
+                parent: 'Pattern 1',
+                trial: 'source-passages',
+                objective: 'answer_correctness',
+                development: { original: 0.76, upgraded: 0.79, questions: 10 },
+                validation: { original: 0.62, upgraded: 0.64, questions: 30 },
+                change: { field: 'retrieval.complete_source_passages', value: true },
+                sourcePassagesKey: key,
+                starterKitKey,
+              },
+            },
+          },
+        ],
+      },
+      isLoading: false,
+    });
+    mockUsePipelineRunQuery.mockReturnValue({
+      data: createMockPipelineRun({
+        runtime_config: {
+          parameters: { db_secret_name: 'db', maas_secret_name: 'maas' },
+        },
+      }),
+      isPending: false,
+    });
+    mockUseAutoragResults.mockReturnValue({
+      patterns: mockPatterns,
+      failedPatterns: [],
+      isLoading: false,
+    });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Try this pattern' }));
+    const playground = await screen.findByTestId('playground-request');
+    expect(playground).toHaveAttribute('data-pattern', 'Pattern 1 (upgraded)');
+    expect(playground).toHaveAttribute('data-index', key);
+    expect(playground).toHaveAttribute('data-run', 'run-123');
+    expect(mockUseS3ListFilesQuery).toHaveBeenCalledWith(
+      'test-ns',
+      'root/run-123/analyze-experiment/task/starter_kit',
+    );
   });
 
   describe('hook integration', () => {

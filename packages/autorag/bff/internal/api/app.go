@@ -286,11 +286,12 @@ func NewApp(cfg config.EnvConfig, logger *slog.Logger) (*App, error) {
 			return nil, errors.New("MaaS Responses are unavailable with the mock MaaS client")
 		}
 	}
+	s3Repo := repositories.NewS3Repository(logger, s3Service, k8sService, pipelinesService)
 	var responsesRepo *repositories.ResponsesRepository
 	if pfManager != nil {
-		responsesRepo = repositories.NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver(logger, k8sService, responsesFactory, gatewayResolver, pfManager)
+		responsesRepo = repositories.NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver(logger, k8sService, responsesFactory, gatewayResolver, s3Repo, pfManager)
 	} else {
-		responsesRepo = repositories.NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver(logger, k8sService, responsesFactory, gatewayResolver)
+		responsesRepo = repositories.NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver(logger, k8sService, responsesFactory, gatewayResolver, s3Repo)
 	}
 	if routerCARefreshEnabled {
 		routerCACancel = startRouterCARefresh(cfg.PodNamespace, maasRootCAPool, logger)
@@ -319,7 +320,7 @@ func NewApp(cfg config.EnvConfig, logger *slog.Logger) (*App, error) {
 		},
 		s3: &S3Handler{
 			logger: logger,
-			repo:   repositories.NewS3Repository(logger, s3Service, k8sService, pipelinesService),
+			repo:   s3Repo,
 		},
 		pipelines: &PipelinesHandler{
 			logger: logger,

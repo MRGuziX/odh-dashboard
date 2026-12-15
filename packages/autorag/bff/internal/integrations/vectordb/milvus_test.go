@@ -120,8 +120,11 @@ func TestMilvusDenseSearchKeepsVectorFieldAndContent(t *testing.T) {
 func TestExtractMilvusResultsPreservesContentAndPrimaryKeys(t *testing.T) {
 	results, err := extractMilvusResults(context.Background(), context.Background(), []milvusclient.ResultSet{
 		{
-			IDs:    column.NewColumnInt64("id", []int64{42}),
-			Fields: milvusclient.DataSet{column.NewColumnVarChar(milvusTextField, []string{"first chunk"})},
+			IDs: column.NewColumnInt64("id", []int64{42}),
+			Fields: milvusclient.DataSet{
+				column.NewColumnVarChar(milvusTextField, []string{"first chunk"}),
+				column.NewColumnJSONBytes("metadata", [][]byte{[]byte(`{"document_id":"source-guide"}`)}),
+			},
 			Scores: []float32{0.75},
 		},
 		{
@@ -132,7 +135,7 @@ func TestExtractMilvusResultsPreservesContentAndPrimaryKeys(t *testing.T) {
 	}, 2)
 	require.NoError(t, err)
 	assert.Equal(t, []SearchResult{
-		{ID: "42", Text: "first chunk", Score: 0.75},
+		{ID: "42", DocumentID: "source-guide", Text: "first chunk", Score: 0.75},
 		{ID: "chunk-2", Text: "second chunk", Score: 0.5},
 	}, results)
 }

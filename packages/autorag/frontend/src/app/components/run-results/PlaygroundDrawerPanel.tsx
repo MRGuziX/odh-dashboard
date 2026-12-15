@@ -26,7 +26,7 @@ import {
 } from '@patternfly/react-core';
 import { ExclamationCircleIcon } from '@patternfly/react-icons';
 import React from 'react';
-import type { AutoRAGResponsesTemplate } from '~/app/types/autoragPattern';
+import type { AutoragPattern, AutoRAGResponsesTemplate } from '~/app/types/autoragPattern';
 import { useAutoragResultsContext } from '~/app/context/AutoragResultsContext';
 import { formatPatternName } from '~/app/utilities/utils';
 import { formatMetricValue } from '~/app/utilities/metricUtils';
@@ -51,6 +51,8 @@ type PlaygroundPatternInfo = {
 };
 
 type PlaygroundDrawerPanelProps = {
+  playgroundPatterns?: Record<string, AutoragPattern>;
+  sourcePassagesKey?: string;
   namespace: string;
   responsesTemplate: AutoRAGResponsesTemplate;
   patternInfo: PlaygroundPatternInfo;
@@ -60,12 +62,15 @@ type PlaygroundDrawerPanelProps = {
 
 const PlaygroundDrawerPanel: React.FC<PlaygroundDrawerPanelProps> = ({
   namespace,
+  playgroundPatterns,
+  sourcePassagesKey,
   responsesTemplate,
   patternInfo,
   onClose,
   onSelectPattern,
 }) => {
-  const { parameters, patterns } = useAutoragResultsContext();
+  const { parameters, patterns: originalPatterns } = useAutoragResultsContext();
+  const patterns = playgroundPatterns ?? originalPatterns;
   const secretName = resolveMaaSSecretName(parameters) ?? '';
   const [isPatternSelectOpen, setIsPatternSelectOpen] = React.useState(false);
 
@@ -99,13 +104,15 @@ const PlaygroundDrawerPanel: React.FC<PlaygroundDrawerPanelProps> = ({
     const { settings } = pattern;
     return {
       /* eslint-disable camelcase */
+      ...(sourcePassagesKey ? { source_passages_key: sourcePassagesKey } : {}),
+      ...(settings.retrieval.passage_tool ? { passage_tool: settings.retrieval.passage_tool } : {}),
       embedding_model: settings.embedding.model_id,
       system_message_text: settings.generation.system_message_text ?? '',
       context_template_text: settings.generation.context_template_text ?? '',
       user_message_text: settings.generation.user_message_text ?? '',
       /* eslint-enable camelcase */
     };
-  }, [pattern]);
+  }, [pattern, sourcePassagesKey]);
 
   return (
     <DrawerPanelContent defaultSize="50%" minSize="400px" data-testid="playground-drawer-panel">

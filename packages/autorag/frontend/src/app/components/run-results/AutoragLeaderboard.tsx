@@ -59,6 +59,7 @@ import {
   normalizeMetricReference,
   orderPatternsByLeaderboardRank,
 } from '~/app/utilities/metricUtils';
+import { canUseResponsesForPattern } from '~/app/utilities/responses';
 import { patternHasIndexingPipelineSpec } from '~/app/utilities/indexingPipeline';
 import { METRIC_DESCRIPTIONS } from '~/app/utilities/const';
 import { getMetricDescription } from '~/app/utilities/metricDisplay';
@@ -423,6 +424,8 @@ const MetricCell: React.FC<{ value: number | string }> = ({ value }) => {
 };
 
 type AutoragLeaderboardProps = {
+  patterns: Record<string, AutoragPattern>;
+  promotedPatternName?: string;
   onViewDetails?: (patternName: string) => void;
   onSaveNotebook?: (patternName: string, notebookType: 'indexing' | 'inference') => void;
   onTryPattern?: (patternName: string) => void;
@@ -434,6 +437,8 @@ type AutoragLeaderboardProps = {
 const VIEW_CODE_ACTION_ENABLED = false;
 
 function AutoragLeaderboard({
+  patterns,
+  promotedPatternName,
   onViewDetails,
   onSaveNotebook,
   onTryPattern,
@@ -442,7 +447,7 @@ function AutoragLeaderboard({
 }: AutoragLeaderboardProps): React.JSX.Element | null {
   const { namespace, runId } = useParams<{ namespace: string; runId: string }>();
   const {
-    patterns,
+    parameters,
     patternsLoading,
     patternsError,
     onRetryPatterns,
@@ -717,13 +722,12 @@ function AutoragLeaderboard({
       },
     );
 
-    // Initial ranking by optimized metric value, pinning the client-side winning pattern
-    // (bestPatternKey, from computePatternRankMap) to rank 1 when it's present.
+    // The experiment winner is pinned only on the original leaderboard.
     const entryByKey = Object.fromEntries(entries.map((entry) => [entry.patternKey, entry]));
     const orderedPatternKeys = orderPatternsByLeaderboardRank(
       entries.map((entry) => entry.patternKey),
       (patternKey) => entryByKey[patternKey].optimizedMetricValue,
-      bestPatternKey,
+      promotedPatternName ? undefined : bestPatternKey,
     );
 
     let nextRank = 1;
@@ -840,7 +844,7 @@ function AutoragLeaderboard({
     }
 
     return rankedEntries;
-  }, [patterns, metricKeys, optimizationMetric, activeSort, bestPatternKey]);
+  }, [patterns, promotedPatternName, metricKeys, optimizationMetric, activeSort, bestPatternKey]);
 
   // Memoized sort callback - stable reference shared by all columns
   const handleSort = React.useCallback(
@@ -986,6 +990,9 @@ function AutoragLeaderboard({
       );
     }
     if (col.id === 'pattern') {
+      if (entry.patternKey === promotedPatternName) {
+        return formatPatternName(entry.pattern);
+      }
       return (
         <Button
           variant="link"
@@ -1260,6 +1267,13 @@ function AutoragLeaderboard({
             className="autorag-leaderboard"
             isStickyHeader
           >
+            {promotedPatternName && (
+              <caption>
+                Original patterns show their experiment scores. The upgraded pattern shows its
+                analyzer development score. See the post-analysis leaderboard for paired validation
+                scores.
+              </caption>
+            )}
             <Thead>
               <Tr>
                 {visibleColumns.map((col) => {
@@ -1312,53 +1326,67 @@ function AutoragLeaderboard({
                       entry.rank ?? `unranked-${entry.patternKey}`
                     }`}
                   >
-                    <ActionsColumn
-                      items={[
-                        /* eslint-disable @typescript-eslint/no-unnecessary-condition */
-                        ...(onTryPattern
-                          ? [
-                              {
-                                title: 'Try this pattern',
-                                onClick: () => onTryPattern(entry.patternKey),
-                              },
-                            ]
-                          : []),
-                        /* eslint-enable @typescript-eslint/no-unnecessary-condition */
-                        {
-                          title: 'View details',
-                          onClick: () => handleViewDetails(entry.patternKey),
-                        },
-                        /* eslint-disable @typescript-eslint/no-unnecessary-condition */
-                        ...(VIEW_CODE_ACTION_ENABLED &&
-                        patterns[entry.patternKey].inference?.responses_template &&
-                        onViewCode
-                          ? [
-                              {
-                                title: 'View code',
-                                onClick: () => onViewCode(entry.patternKey),
-                              },
-                            ]
-                          : []),
-                        /* eslint-enable @typescript-eslint/no-unnecessary-condition */
-                        ...(onRunIndexingPipeline &&
-                        patternHasIndexingPipelineSpec(patterns[entry.patternKey])
-                          ? [
-                              {
-                                title: 'Run indexing pipeline',
-                                onClick: () => onRunIndexingPipeline(entry.patternKey),
-                              },
-                            ]
-                          : []),
-                        {
-                          title: 'Save as indexing notebook',
-                          onClick: () => onSaveNotebook?.(entry.patternKey, 'indexing'),
-                        },
-                        {
-                          title: 'Save as inference notebook',
-                          onClick: () => onSaveNotebook?.(entry.patternKey, 'inference'),
-                        },
-                      ]}
-                    />
+                    {entry.patternKey !== promotedPatternName ? (
+                      <ActionsColumn
+                        items={[
+                          /* eslint-disable @typescript-eslint/no-unnecessary-condition */
+                          ...(onTryPattern
+                            ? [
+                                {
+                                  title: 'Try this pattern',
+                                  onClick: () => onTryPattern(entry.patternKey),
+                                },
+                              ]
+                            : []),
+                          /* eslint-enable @typescript-eslint/no-unnecessary-condition */
+                          {
+                            title: 'View details',
+                            onClick: () => handleViewDetails(entry.patternKey),
+                          },
+                          /* eslint-disable @typescript-eslint/no-unnecessary-condition */
+                          ...(VIEW_CODE_ACTION_ENABLED &&
+                          patterns[entry.patternKey].inference?.responses_template &&
+                          onViewCode
+                            ? [
+                                {
+                                  title: 'View code',
+                                  onClick: () => onViewCode(entry.patternKey),
+                                },
+                              ]
+                            : []),
+                          /* eslint-enable @typescript-eslint/no-unnecessary-condition */
+                          ...(onRunIndexingPipeline &&
+                          patternHasIndexingPipelineSpec(patterns[entry.patternKey])
+                            ? [
+                                {
+                                  title: 'Run indexing pipeline',
+                                  onClick: () => onRunIndexingPipeline(entry.patternKey),
+                                },
+                              ]
+                            : []),
+                          {
+                            title: 'Save as indexing notebook',
+                            onClick: () => onSaveNotebook?.(entry.patternKey, 'indexing'),
+                          },
+                          {
+                            title: 'Save as inference notebook',
+                            onClick: () => onSaveNotebook?.(entry.patternKey, 'inference'),
+                          },
+                        ]}
+                      />
+                    ) : (
+                      <Button
+                        variant="link"
+                        isInline
+                        isDisabled={
+                          !onTryPattern ||
+                          !canUseResponsesForPattern(parameters, patterns[entry.patternKey])
+                        }
+                        onClick={() => onTryPattern?.(entry.patternKey)}
+                      >
+                        Try this pattern
+                      </Button>
+                    )}
                   </Td>
                 </Tr>
               ))}

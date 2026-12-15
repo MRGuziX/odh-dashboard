@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -175,12 +176,16 @@ func (m *milvusDB) Search(ctx context.Context, collection string, queryVec []flo
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	outputFields := []string{milvusTextField}
+	if options.IncludeDocumentID {
+		outputFields = append(outputFields, "metadata")
+	}
 	var results []milvusclient.ResultSet
 	var err error
 	if options.Ranker == "" {
 		search := milvusclient.NewSearchOption(collection, options.TopK, []entity.Vector{entity.FloatVector(queryVec)}).
 			WithANNSField(milvusDenseVectorField).
-			WithOutputFields(milvusTextField).
+			WithOutputFields(outputFields...).
 			WithSearchParam("metric_type", string(entity.COSINE))
 		results, err = m.client.Search(operationCtx, search)
 	} else {
@@ -190,7 +195,7 @@ func (m *milvusDB) Search(ctx context.Context, collection string, queryVec []flo
 		sparse := milvusclient.NewAnnRequest(milvusSparseField, candidateLimit, entity.Text(query)).
 			WithSearchParam("metric_type", string(entity.BM25))
 		search := milvusclient.NewHybridSearchOption(collection, options.TopK, dense, sparse).
-			WithOutputFields(milvusTextField)
+			WithOutputFields(outputFields...)
 		switch options.Ranker {
 		case "rrf":
 			search.WithReranker(milvusclient.NewRRFReranker().WithK(options.RankerK))
@@ -220,7 +225,17 @@ func extractMilvusResults(parentCtx, operationCtx context.Context, results []mil
 		}
 		for i := range r.Scores {
 			text := ""
+			var metadata struct {
+				DocumentID string `json:"document_id"`
+			}
 			for _, col := range r.Fields {
+				if col.Name() == "metadata" && i < col.Len() {
+					raw, err := col.Get(i)
+					data, ok := raw.([]byte)
+					if err != nil || !ok || json.Unmarshal(data, &metadata) != nil {
+						return nil, errors.New("milvus: invalid document metadata for source passage completion")
+					}
+				}
 				if col.Name() == milvusTextField && i < col.Len() {
 					if v, colErr := col.GetAsString(i); colErr == nil {
 						var sizeErr error
@@ -241,9 +256,10 @@ func extractMilvusResults(parentCtx, operationCtx context.Context, results []mil
 				}
 			}
 			out = append(out, SearchResult{
-				ID:    id,
-				Text:  text,
-				Score: r.Scores[i],
+				ID:         id,
+				DocumentID: metadata.DocumentID,
+				Text:       text,
+				Score:      r.Scores[i],
 			})
 		}
 	}

@@ -21,6 +21,7 @@ import * as buildStageMapTopologyModule from '~/app/topology/buildStageMapTopolo
 import * as useAutoragTaskTopologyModule from '~/app/topology/useAutoragTaskTopology';
 import * as utils from '~/app/utilities/utils';
 import { DEFAULT_OPTIMIZATION_METRIC } from '~/app/utilities/const';
+import { resolveAnalyzerPromotion } from '~/app/utilities/analyzerPromotion';
 import { resolveObjectiveReference } from '~/app/utilities/metricUtils';
 
 const mockFetchS3File = jest.fn();
@@ -289,6 +290,75 @@ describe('AutoragResults', () => {
     contextOverrides?: Partial<AutoragResultsContextProps>,
     props?: React.ComponentProps<typeof AutoragResults>,
   ) => render(createResultsElement(pipelineRun, patterns, namespace, contextOverrides, props));
+
+  it.each([
+    { development: 0.94, validation: 0.85, expectedRank: 1 },
+    { development: 0.88, validation: 0.85, expectedRank: 2 },
+    { development: 0.94, validation: 0.8, expectedRank: null },
+  ])(
+    'lists the validated upgrade by development score ($development, $validation)',
+    ({ development, validation, expectedRank }) => {
+      const patterns = { original: createMockPattern('PatternA') };
+      const map: ComponentStageMap = {
+        pipeline_id: 'pipeline',
+        kfp_run_id: 'run-123',
+        description: '',
+        published_at: '',
+        components: [
+          {
+            id: 'analyze_experiment',
+            description: '',
+            stages: [{ id: 'publish_results', status: 'completed', description: '' }],
+            metadata: {
+              promotion: {
+                parent: 'PatternA',
+                trial: 'depth',
+                objective: 'overall_score',
+                change: { field: 'retrieval.number_of_chunks', value: 8 },
+                development: { original: 0.86, upgraded: development, questions: 10 },
+                validation: { original: 0.8, upgraded: validation, questions: 30 },
+                starterKitKey: 'analyzer/starter_kit.zip',
+              },
+            },
+          },
+        ],
+      };
+      const promotion = resolveAnalyzerPromotion(map, patterns);
+      const onTryPattern = jest.fn();
+      renderWithContext(
+        mockPipelineRun,
+        patterns,
+        'test-namespace',
+        {
+          bestPatternKey: 'original',
+          parameters: { db_secret_name: 'db', maas_secret_name: 'maas' },
+        },
+        { promotion, onTryPattern },
+      );
+
+      const board = within(screen.getByRole('grid', { name: 'AutoRAG Pattern Leaderboard' }));
+      expect(board.getByRole('button', { name: 'PatternA' })).toBeVisible();
+      expect(board.getAllByRole('row')).toHaveLength(expectedRank ? 3 : 2);
+      if (expectedRank === null) {
+        expect(board.queryByText('PatternA (upgraded)')).not.toBeInTheDocument();
+        return;
+      }
+      expect(promotion?.pattern.evaluation.metrics).toEqual([
+        {
+          evaluator: 'custom',
+          name: 'overall_score',
+          optimization_metric: true,
+          scores: { mean: development, ci_low: null, ci_high: null },
+        },
+      ]);
+      const row = within(board.getByTestId(`leaderboard-row-${expectedRank}`));
+      expect(row.getByText('PatternA (upgraded)')).toBeVisible();
+      expect(row.getByText(development.toFixed(3))).toBeVisible();
+      fireEvent.click(row.getByRole('button', { name: 'Try this pattern' }));
+      expect(onTryPattern).toHaveBeenCalledWith('PatternA (upgraded)', 'resultsTable');
+      expect(useTreeViewDataMock.mock.lastCall?.[0]).toEqual(patterns);
+    },
+  );
 
   it('should render the pipeline visualization component', () => {
     renderWithContext(mockPipelineRun);

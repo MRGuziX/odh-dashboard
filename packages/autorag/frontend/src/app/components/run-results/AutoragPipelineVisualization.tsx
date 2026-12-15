@@ -202,6 +202,19 @@ const AutoragPipelineVisualization: React.FC<AutoragPipelineVisualizationProps> 
                 className="autorag-pipeline-visualization__drawer-panel"
                 data-testid="step-details-drawer-panel"
               >
+                {selectedNodeId === 'analyze_experiment__post_analysis_leaderboard' && (
+                  <Button
+                    component="a"
+                    variant="link"
+                    href="#post-analysis-leaderboard"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      document.getElementById('post-analysis-leaderboard')?.focus();
+                    }}
+                  >
+                    View post-analysis leaderboard
+                  </Button>
+                )}
                 <StepDetailsPanel
                   selectedNodeId={selectedNodeId}
                   nodeData={selectedNodeData}

@@ -2124,6 +2124,20 @@ components:
             type: string
             maxLength: 1048576
           properties:
+            source_passages_key:
+              type: string
+              maxLength: 1024
+              description: >-
+                Optional promoted Milvus source-passage index in the namespace pipeline artifact bucket.
+                The object key must end with /{autorag_run_id}/analyze-experiment/{task UUID}/component_status/source_passages.json.
+                The index must belong to the requested collection. Source completion is applied before generation.
+            passage_tool:
+              type: string
+              enum: [select-evidence, rerank-shortlist]
+              description: Uses one model call to select verbatim evidence or rerank a double-width shortlist before answering.
+            autorag_run_id:
+              type: string
+              description: Pipeline run UUID. Required when source_passages_key is set.
             embedding_model:
               type: string
               minLength: 1

@@ -21,6 +21,7 @@ export const STAGE_DISPLAY_NAMES: Record<string, string> = {
   build_requests: 'Build requests',
   write_artifacts: 'Write artifacts',
   build_leaderboard: 'Build leaderboard',
+  post_analysis_leaderboard: 'Post-analysis leaderboard',
 };
 
 export const STEP_DISPLAY_NAMES: Record<string, string> = {

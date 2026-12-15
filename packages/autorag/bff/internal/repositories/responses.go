@@ -54,6 +54,7 @@ type ResponsesParams struct {
 
 // ResponsesRepository handles RAG query execution for the responses endpoint.
 type ResponsesRepository struct {
+	sourceArtifacts *S3Repository
 	logger          *slog.Logger
 	k8sService      kubernetes.Service
 	urlForwarder    URLForwarder
@@ -106,9 +107,12 @@ func NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver(
 	k8sService kubernetes.Service,
 	newMaaSClient maas.ClientFactory,
 	gatewayResolver maas.GatewayHostResolver,
+	artifacts *S3Repository,
 	forwarders ...URLForwarder,
 ) *ResponsesRepository {
-	return newResponsesRepository(logger, k8sService, newMaaSClient, gatewayResolver, forwarders...)
+	r := newResponsesRepository(logger, k8sService, newMaaSClient, gatewayResolver, forwarders...)
+	r.sourceArtifacts = artifacts
+	return r
 }
 
 func newResponsesRepository(
@@ -289,6 +293,7 @@ func (r *ResponsesRepository) ragSearch(
 	db vectordb.VectorDB,
 	embeddingModel, query, collection string,
 	options vectordb.SearchOptions,
+	index *sourcePassageIndex,
 ) ([]models.SourceChunk, error) {
 	vec, err := maasClient.Embed(ctx, embeddingModel, query)
 	if err != nil {
@@ -300,6 +305,9 @@ func (r *ResponsesRepository) ragSearch(
 		return nil, fmt.Errorf("vector search failed: %w", err)
 	}
 
+	if index != nil {
+		results = index.complete(query, results)
+	}
 	chunks := make([]models.SourceChunk, 0, len(results))
 	contextBytes := 0
 	for _, res := range results {
@@ -593,6 +601,12 @@ func parseVectorSearch(req *models.ResponsesRequest) (string, vectordb.SearchOpt
 // ValidateResponsesRequest contains only caller-controlled validation. It is
 // safe to run before resolving credentials or contacting external services.
 func ValidateResponsesRequest(req *models.ResponsesRequest) error {
+	if tool, set := req.Metadata["passage_tool"]; set && tool != "select-evidence" && tool != "rerank-shortlist" {
+		return fmt.Errorf("%w: unsupported passage_tool", ErrInvalidResponsesRequest)
+	}
+	if key, set := req.Metadata["source_passages_key"]; set && !validSourcePassagesKey(key, req.Metadata["autorag_run_id"]) {
+		return fmt.Errorf("%w: source_passages_key must identify this run's published source index", ErrInvalidResponsesRequest)
+	}
 	if strings.TrimSpace(req.Metadata["embedding_model"]) == "" {
 		return fmt.Errorf("%w: metadata.embedding_model is required", ErrInvalidResponsesRequest)
 	}
@@ -639,9 +653,39 @@ func (r *ResponsesRepository) prepareRAGContext(ctx context.Context, params Resp
 	}
 	defer db.Close()
 
-	sources, err := r.ragSearch(ctx, maasClient, db, embeddingModel, question, collection, searchOptions)
+	var index *sourcePassageIndex
+	if key := req.Metadata["source_passages_key"]; key != "" {
+		if !validSourcePassagesKey(key, req.Metadata["autorag_run_id"]) {
+			return nil, fmt.Errorf("%w: invalid source passage artifact", ErrInvalidResponsesRequest)
+		}
+		if r.sourceArtifacts == nil {
+			return nil, errors.New("pipeline artifact storage is unavailable")
+		}
+		obj, err := r.sourceArtifacts.GetObject(ctx, S3RequestContext{Namespace: params.Namespace}, key)
+		if err != nil {
+			return nil, fmt.Errorf("loading promoted source passages: %w", err)
+		}
+		defer obj.Body.Close()
+		index, err = readSourcePassages(obj.Body, collection)
+		if err != nil {
+			return nil, err
+		}
+		searchOptions.IncludeDocumentID = true
+	}
+	depth := searchOptions.TopK
+	tool := req.Metadata["passage_tool"]
+	if tool == "rerank-shortlist" {
+		searchOptions.TopK = min(2*depth, maxTopK)
+	}
+	sources, err := r.ragSearch(ctx, maasClient, db, embeddingModel, question, collection, searchOptions, index)
 	if err != nil {
 		return nil, err
+	}
+	if tool != "" && len(sources) > 0 {
+		sources, err = selectPassages(ctx, maasClient, req.Model, question, tool, sources, depth)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	msgs, err := buildMessages(

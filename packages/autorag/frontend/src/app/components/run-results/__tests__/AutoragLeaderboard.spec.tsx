@@ -327,7 +327,7 @@ const renderWithContext = ({
           path="/autorag/:namespace/results/:runId"
           element={
             <AutoragResultsContext.Provider value={contextValue}>
-              <AutoragLeaderboard />
+              <AutoragLeaderboard patterns={contextValue.patterns} />
             </AutoragResultsContext.Provider>
           }
         />
@@ -758,7 +758,7 @@ describe('AutoragLeaderboard component', () => {
               path="/autorag/:namespace/results/:runId"
               element={
                 <AutoragResultsContext.Provider value={contextValue}>
-                  <AutoragLeaderboard />
+                  <AutoragLeaderboard patterns={contextValue.patterns} />
                 </AutoragResultsContext.Provider>
               }
             />

@@ -21,17 +21,23 @@ import {
 } from '~/app/utilities/utils';
 import { computePatternRankMap } from '~/app/utilities/metricUtils';
 import { buildIndexingPipelineRunRequest } from '~/app/utilities/indexingPipeline';
-import { resolveDatabaseSecretName, resolveMaaSSecretName } from '~/app/utilities/responses';
+import {
+  canUseResponsesForPattern,
+  resolveDatabaseSecretName,
+  resolveMaaSSecretName,
+} from '~/app/utilities/responses';
 import {
   fireAutoragNotebookDownloaded,
   fireAutoragPatternDetailsViewed,
   type PlaygroundOpenedSource,
   type ViewCodeEntrySource,
 } from '~/app/utilities/tracking';
+import { getResultPatterns, type AnalyzerPromotion } from '~/app/utilities/analyzerPromotion';
 import {
   shouldShowStageMapUnavailableNotice,
   type PipelineTreeLoadingMode,
 } from './pipelineStatusLabels';
+import PostAnalysisLeaderboard from './PostAnalysisLeaderboard';
 import AutoragLeaderboard from './AutoragLeaderboard';
 import AutoragPipelineVisualization from './AutoragPipelineVisualization';
 import RunIndexingPipelineModal from './RunIndexingPipelineModal';
@@ -43,11 +49,16 @@ const isAbortError = (error: unknown): boolean =>
   error instanceof Error && error.name === 'AbortError';
 
 type AutoragResultsProps = {
+  promotion?: AnalyzerPromotion;
   onTryPattern?: (patternName: string, source: PlaygroundOpenedSource) => void;
   onViewCode?: (patternName: string, source: ViewCodeEntrySource) => void;
 };
 
-function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): React.JSX.Element {
+function AutoragResults({
+  promotion,
+  onTryPattern,
+  onViewCode,
+}: AutoragResultsProps): React.JSX.Element {
   const { namespace, runId: routeRunId } = useParams<{ namespace: string; runId: string }>();
   const fetchS3File = useFetchS3File();
   const navigate = useNavigate();
@@ -57,7 +68,7 @@ function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): Reac
     patterns,
     patternsLoading,
     ragPatternsBasePath,
-    componentStageMap,
+    componentStageMap: publishedStageMap,
     componentStageMapLoading,
     componentStageMapError,
     parameters,
@@ -101,6 +112,29 @@ function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): Reac
 
   const leaderboardPatternNames = React.useMemo(() => Object.keys(patterns), [patterns]);
 
+  const componentStageMap = React.useMemo(() => {
+    if (!promotion || !publishedStageMap) {
+      return publishedStageMap;
+    }
+    return {
+      ...publishedStageMap,
+      components: publishedStageMap.components.map((component) =>
+        component.id === 'analyze_experiment'
+          ? {
+              ...component,
+              stages: [
+                ...component.stages,
+                {
+                  id: 'post_analysis_leaderboard',
+                  status: 'completed',
+                  description: 'Compare the original winner and its validated upgrade.',
+                },
+              ],
+            }
+          : component,
+      ),
+    };
+  }, [promotion, publishedStageMap]);
   const stageMapNodes = React.useMemo(
     () =>
       componentStageMap
@@ -219,9 +253,13 @@ function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): Reac
     runId,
   ]);
 
+  const resultPatterns = React.useMemo(
+    () => getResultPatterns(patterns, promotion),
+    [patterns, promotion],
+  );
   const rankMap = React.useMemo(
-    () => computePatternRankMap(patterns, optimizationMetric),
-    [patterns, optimizationMetric],
+    () => computePatternRankMap(resultPatterns, optimizationMetric),
+    [resultPatterns, optimizationMetric],
   );
 
   const patternKeys = React.useMemo(() => Object.keys(patterns), [patterns]);
@@ -424,6 +462,8 @@ function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): Reac
         </StackItem>
         <StackItem>
           <AutoragLeaderboard
+            patterns={resultPatterns}
+            promotedPatternName={promotion?.pattern.name}
             onViewDetails={handleViewDetails}
             onSaveNotebook={handleSaveNotebook}
             onTryPattern={
@@ -435,6 +475,18 @@ function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): Reac
             onRunIndexingPipeline={runIndexingHandler}
           />
         </StackItem>
+        {promotion && (
+          <StackItem>
+            <PostAnalysisLeaderboard
+              promotion={promotion}
+              onTryPattern={
+                onTryPattern && canUseResponsesForPattern(parameters, promotion.pattern)
+                  ? (name) => onTryPattern(name, 'resultsTable')
+                  : undefined
+              }
+            />
+          </StackItem>
+        )}
       </Stack>
       {selectedPatternKey !== null && selectedIndex >= 0 && (
         <React.Suspense fallback={null}>
@@ -445,6 +497,7 @@ function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): Reac
             patternKeys={patternKeys}
             selectedIndex={selectedIndex}
             rank={rankMap[patternKeys[selectedIndex]]}
+            leaderboardRanks={rankMap}
             optimizationMetric={optimizationMetric}
             onPatternChange={(index) => setSelectedPatternKey(patternKeys[index] ?? null)}
             namespace={namespace}

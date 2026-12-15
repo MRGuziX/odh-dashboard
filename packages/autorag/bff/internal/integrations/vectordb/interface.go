@@ -46,11 +46,12 @@ func validateResultTextSize(totalBytes int, text string) (int, error) {
 
 // SearchOptions describes the retrieval strategy requested by file_search.
 type SearchOptions struct {
-	TopK           int
-	Ranker         string // empty means dense search
-	Alpha          float32
-	AlphaSpecified bool
-	RankerK        float64
+	IncludeDocumentID bool
+	TopK              int
+	Ranker            string // empty means dense search
+	Alpha             float32
+	AlphaSpecified    bool
+	RankerK           float64
 }
 
 // ValidateSearchOptions rejects combinations that the selected backend cannot support.
@@ -87,9 +88,10 @@ func ValidateSearchOptions(data map[string][]byte, options SearchOptions) error 
 
 // SearchResult is a single chunk returned by a search.
 type SearchResult struct {
-	ID    string
-	Text  string
-	Score float32
+	DocumentID string
+	ID         string
+	Text       string
+	Score      float32
 }
 
 // VectorDB is an abstraction over Milvus and pgvector backends.
