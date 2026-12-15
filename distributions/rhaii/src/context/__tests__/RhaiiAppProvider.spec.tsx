@@ -1,13 +1,25 @@
 import * as React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useK8sWatchResource } from '@openshift/dynamic-plugin-sdk-utils';
+import { PluginStoreProvider } from '@openshift/dynamic-plugin-sdk';
+import { PluginStore } from '@odh-dashboard/plugin-core';
 import { useWatchConnectionTypes } from '@odh-dashboard/plugin-core/host-api';
+import { useTrackEvent, useTrackPageEvent } from '@odh-dashboard/analytics/react';
+import {
+  NotificationResponseStatus,
+  NotificationWatcherContext,
+  useNotification,
+} from '@odh-dashboard/ui-core';
 import { HardwareProfilesContext } from '@odh-dashboard/ui-core/context/HardwareProfilesContext';
+import { SupportedArea, useIsAreaAvailable } from '@odh-dashboard/plugin-core/areas';
 import type { HardwareProfileKind } from '@odh-dashboard/k8s-core';
-import RhaiiAppProvider from '../RhaiiAppProvider';
+import RhaiiAppProviderComponent from '../RhaiiAppProvider';
 
 jest.mock('@openshift/dynamic-plugin-sdk-utils', () => ({
   ...jest.requireActual('@openshift/dynamic-plugin-sdk-utils'),
+  useK8sModel: () => [undefined, false],
   useK8sWatchResource: jest.fn(),
 }));
 
@@ -18,7 +30,15 @@ jest.mock('../ProjectsContextProvider', () => ({
   default: ({ children }: { children: React.ReactNode }) => children,
 }));
 
-const ORIGINAL_TILT_FIXTURES = process.env.RHAII_TILT_FIXTURES;
+let pluginStore: PluginStore;
+
+const RhaiiAppProvider: React.FC<React.PropsWithChildren> = ({ children }) => (
+  <PluginStoreProvider store={pluginStore}>
+    <MemoryRouter>
+      <RhaiiAppProviderComponent>{children}</RhaiiAppProviderComponent>
+    </MemoryRouter>
+  </PluginStoreProvider>
+);
 
 const ConnectionTypesConsumer: React.FC = () => {
   const [connectionTypes] = useWatchConnectionTypes();
@@ -39,6 +59,8 @@ const ConnectionTypesConsumer: React.FC = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.replaceProperty(process, 'env', { ...process.env, RHAII_TILT_FIXTURES: 'false' });
+  pluginStore = new PluginStore({});
   const profiles: HardwareProfileKind[] = [
     {
       apiVersion: 'infrastructure.opendatahub.io/v1',
@@ -48,54 +70,86 @@ beforeEach(() => {
     },
   ];
   mockUseK8sWatchResource.mockReturnValue([profiles, true, undefined]);
-  globalThis.fetch = jest.fn(
-    () =>
-      new Promise<Response>(() => {
-        // Keep the dashboard namespace request pending for this synchronous composition test.
-      }),
-  );
+  mockBootstrap();
 });
 
+const mockBootstrap = (kube: { namespace?: string } = { namespace: 'opendatahub' }) => {
+  globalThis.fetch = jest.fn(async (url) => {
+    if (url === '/api/status') {
+      return {
+        ok: true,
+        json: async () => ({ kube }),
+      } as Response;
+    }
+    throw new Error(`Unexpected request: ${String(url)}`);
+  });
+};
+
 afterEach(() => {
-  if (ORIGINAL_TILT_FIXTURES === undefined) {
-    delete process.env.RHAII_TILT_FIXTURES;
-  } else {
-    process.env.RHAII_TILT_FIXTURES = ORIGINAL_TILT_FIXTURES;
-  }
   jest.restoreAllMocks();
   delete (globalThis as { fetch?: typeof fetch }).fetch;
 });
 
-describe('RhaiiAppProvider Tilt fixture composition', () => {
+describe('RhaiiAppProvider bootstrap', () => {
+  it('should keep namespace-dependent watches stopped when status omits the namespace', async () => {
+    mockBootstrap({});
+
+    render(
+      <RhaiiAppProvider>
+        <ConnectionTypesConsumer />
+      </RhaiiAppProvider>,
+    );
+
+    expect(await screen.findByTestId('bootstrap-error')).toHaveTextContent(
+      'The server status did not include the application namespace.',
+    );
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.queryByTestId('hardware-profile-names')).not.toBeInTheDocument();
+    expect(mockUseK8sWatchResource).not.toHaveBeenCalled();
+    expect(jest.mocked(globalThis.fetch).mock.calls.map(([url]) => url)).toEqual(['/api/status']);
+  });
+});
+
+describe('RhaiiAppProvider unified selector gate', () => {
   it.each([
-    ['enabled', 'true', 'uri-v1'],
-    ['disabled', 'false', ''],
-    ['unset', undefined, ''],
-  ] as const)(
-    'should expose the expected connection types when fixtures are %s',
-    (_state, flag, expected) => {
-      if (flag === undefined) {
-        delete process.env.RHAII_TILT_FIXTURES;
-      } else {
-        process.env.RHAII_TILT_FIXTURES = flag;
-      }
+    [undefined, false],
+    [false, false],
+    [true, true],
+  ])('should expose %s through the area contract', async (flag, expected) => {
+    if (flag !== undefined) {
+      pluginStore.setFeatureFlags({ 'unified-project-selector': flag });
+    }
+    const Status: React.FC = () => {
+      const { status } = useIsAreaAvailable(SupportedArea.UNIFIED_PROJECT_SELECTOR);
+      return <span data-testid="ups-status">{String(status)}</span>;
+    };
+    render(
+      <RhaiiAppProvider>
+        <Status />
+      </RhaiiAppProvider>,
+    );
+    expect((await screen.findByTestId('ups-status')).textContent).toBe(String(expected));
+  });
+});
 
-      render(
-        <RhaiiAppProvider>
-          <ConnectionTypesConsumer />
-        </RhaiiAppProvider>,
-      );
+describe('RhaiiAppProvider connections and hardware profiles', () => {
+  it.each([
+    ['false', ''],
+    ['true', 'uri-v1'],
+  ])('should expose URI fixtures only when enabled (%s)', async (enabled, expected) => {
+    process.env.RHAII_TILT_FIXTURES = enabled;
+    render(
+      <RhaiiAppProvider>
+        <ConnectionTypesConsumer />
+      </RhaiiAppProvider>,
+    );
 
-      expect(screen.getByTestId('connection-type-names').textContent).toBe(expected);
-      expect(screen.getByTestId('hardware-profile-names').textContent).toBe('default-profile');
-    },
-  );
+    expect((await screen.findByTestId('connection-type-names')).textContent).toBe(expected);
+    expect(screen.getByTestId('hardware-profile-names').textContent).toBe('default-profile');
+  });
 
   it('should watch the dashboard namespace resolved by the BFF', async () => {
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ kube: { namespace: 'redhat-ods-applications' } }),
-    });
+    mockBootstrap({ namespace: 'redhat-ods-applications' });
 
     render(
       <RhaiiAppProvider>
@@ -110,5 +164,91 @@ describe('RhaiiAppProvider Tilt fixture composition', () => {
         undefined,
       ),
     );
+  });
+});
+
+describe('RhaiiAppProvider notifications', () => {
+  it('should show an actionable error from a deployment notification watcher', async () => {
+    const user = userEvent.setup();
+    const viewDeployment = jest.fn();
+    const DeploymentStatus: React.FC = () => {
+      const { registerNotification } = React.useContext(NotificationWatcherContext);
+      const notification = useNotification();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            registerNotification({
+              callback: () => {
+                notification.error('Model deployment failed', 'Failed to load the model.', [
+                  { title: 'View deployment', onClick: viewDeployment },
+                ]);
+                return Promise.resolve({ status: NotificationResponseStatus.STOP });
+              },
+            })
+          }
+        >
+          Watch deployment
+        </button>
+      );
+    };
+
+    render(
+      <RhaiiAppProvider>
+        <DeploymentStatus />
+      </RhaiiAppProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Watch deployment' }));
+    expect(await screen.findByText('Model deployment failed')).toBeVisible();
+    expect(screen.getByText('Failed to load the model.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'View deployment' }));
+    expect(viewDeployment).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RhaiiAppProvider tracking', () => {
+  it('should mount a tracking no-op without accessing or initializing the global SDK', async () => {
+    const originalAnalytics = Object.getOwnPropertyDescriptor(window, 'analytics');
+    const sdk = { track: jest.fn(), page: jest.fn() };
+    const analyticsRead = jest.fn(() => sdk);
+    const analyticsWrite = jest.fn();
+
+    try {
+      Object.defineProperty(window, 'analytics', {
+        configurable: true,
+        get: analyticsRead,
+        set: analyticsWrite,
+      });
+      const { result, rerender } = renderHook(
+        () => ({ track: useTrackEvent(), page: useTrackPageEvent() }),
+        { wrapper: RhaiiAppProvider },
+      );
+
+      await waitFor(() => expect(result.current).not.toBeNull());
+      const initial = result.current;
+      rerender();
+      expect(result.current.track).toBe(initial.track);
+      expect(result.current.page).toBe(initial.page);
+      expect(
+        result.current.track('custom-event', { outcome: 'submit', success: false }),
+      ).toBeUndefined();
+      expect(result.current.page()).toBeUndefined();
+      expect(analyticsRead).not.toHaveBeenCalled();
+      expect(analyticsWrite).not.toHaveBeenCalled();
+      expect(sdk.track).not.toHaveBeenCalled();
+      expect(sdk.page).not.toHaveBeenCalled();
+
+      Reflect.deleteProperty(window, 'analytics');
+      expect(() => result.current.track('custom-event', {})).not.toThrow();
+      expect(() => result.current.page()).not.toThrow();
+      expect(Object.getOwnPropertyDescriptor(window, 'analytics')).toBeUndefined();
+    } finally {
+      if (originalAnalytics) {
+        Object.defineProperty(window, 'analytics', originalAnalytics);
+      } else {
+        Reflect.deleteProperty(window, 'analytics');
+      }
+    }
   });
 });

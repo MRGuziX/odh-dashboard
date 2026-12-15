@@ -9,7 +9,7 @@ import type { DashboardConfigKind } from '@odh-dashboard/k8s-core';
 import { useBrowserStorage } from '@odh-dashboard/ui-core/utilities';
 import axios from '@odh-dashboard/ui-core/utilities/axios';
 import { definedFeatureFlags, SupportedAreasStateMap } from '#~/concepts/areas/const';
-import useDevFeatureFlags from '#~/app/featureFlags/useDevFeatureFlags';
+import useDevFeatureFlags, { useDevFlags } from '#~/app/featureFlags/useDevFeatureFlags';
 
 jest.mock('react-router-dom', () => ({
   useSearchParams: jest.fn(() => [
@@ -18,6 +18,7 @@ jest.mock('react-router-dom', () => ({
   ]),
 }));
 jest.mock('@odh-dashboard/ui-core/utilities', () => ({
+  ...jest.requireActual('@odh-dashboard/ui-core/utilities'),
   useBrowserStorage: jest.fn(() => [null, jest.fn()]),
 }));
 jest.mock('@odh-dashboard/ui-core/utilities/axios', () => ({
@@ -30,6 +31,14 @@ jest.mock('@odh-dashboard/ui-core/utilities/axios', () => ({
     },
   },
 }));
+jest.mock('#~/concepts/areas/const', () => {
+  const actual =
+    jest.requireActual<typeof import('#~/concepts/areas/const')>('#~/concepts/areas/const');
+  return {
+    ...actual,
+    definedFeatureFlags: [...actual.definedFeatureFlags, 'hideExample'],
+  };
+});
 
 const axiosMock = jest.mocked(axios);
 const useSearchParamsMock = jest.mocked(useSearchParams);
@@ -106,6 +115,14 @@ const dashboardConfigFlagsAt = (value: boolean): Record<string, boolean> =>
     acc[flag] = value;
     return acc;
   }, {});
+
+describe('useDevFlags', () => {
+  it('should not offer guidedTour as a dev flag', () => {
+    const renderResult = renderHook(() => useDevFlags(), renderOptions());
+    expect(renderResult.result.current).toContain('unifiedProjectSelector');
+    expect(renderResult.result.current).not.toContain('guidedTour');
+  });
+});
 
 describe('useDevFeatureFlags', () => {
   it('should pass through dashboardConfig if no dev feature flags set', () => {
@@ -220,6 +237,18 @@ describe('useDevFeatureFlags', () => {
       enablement: true,
       disableInfo: true,
     });
+  });
+
+  it('should resolve a hide-prefixed flag from a positive query override', () => {
+    mockSession(null);
+    mockUseSearchParams({ example: true });
+    const dashboardConfig = {
+      spec: { dashboardConfig: {} },
+    } as DashboardConfigKind;
+
+    const renderResult = renderHook(() => useDevFeatureFlags(dashboardConfig), renderOptions());
+
+    expect(renderResult.result.current.devFeatureFlags).toEqual({ hideExample: false });
   });
 
   it('should load flags from query string with true', () => {
