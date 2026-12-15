@@ -54,6 +54,7 @@ type ResponsesParams struct {
 
 // ResponsesRepository handles RAG query execution for the responses endpoint.
 type ResponsesRepository struct {
+	sourceArtifacts       *S3Repository
 	logger                *slog.Logger
 	k8sService            kubernetes.Service
 	urlForwarder          URLForwarder
@@ -90,13 +91,13 @@ func normalizeMilvusForwardURI(raw string) (string, error) {
 }
 
 func NewResponsesRepository(logger *slog.Logger, k8sService kubernetes.Service, forwarders ...URLForwarder) *ResponsesRepository {
-	return newResponsesRepository(logger, k8sService, nil, nil, nil, forwarders...)
+	return newResponsesRepository(logger, k8sService, nil, nil, nil, nil, forwarders...)
 }
 
 // NewResponsesRepositoryWithMaaSClientFactory injects the configured MaaS
 // client factory used by the application for per-secret Responses requests.
 func NewResponsesRepositoryWithMaaSClientFactory(logger *slog.Logger, k8sService kubernetes.Service, newMaaSClient maas.ClientFactory, forwarders ...URLForwarder) *ResponsesRepository {
-	return newResponsesRepository(logger, k8sService, newMaaSClient, nil, nil, forwarders...)
+	return newResponsesRepository(logger, k8sService, newMaaSClient, nil, nil, nil, forwarders...)
 }
 
 // NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver injects the
@@ -110,7 +111,7 @@ func NewResponsesRepositoryWithMaaSClientFactoryAndGatewayResolver(
 	artifacts *S3Repository,
 	forwarders ...URLForwarder,
 ) *ResponsesRepository {
-	return newResponsesRepository(logger, k8sService, newMaaSClient, gatewayResolver, nil, forwarders...)
+	return newResponsesRepository(logger, k8sService, newMaaSClient, gatewayResolver, nil, artifacts, forwarders...)
 }
 
 // NewResponsesRepositoryWithMaaSConnectionService injects the subscription
@@ -122,6 +123,7 @@ func NewResponsesRepositoryWithMaaSConnectionService(
 	newMaaSClient maas.ClientFactory,
 	gatewayResolver maas.GatewayHostResolver,
 	maasConnectionService MaaSConnectionService,
+	artifacts *S3Repository,
 	forwarders ...URLForwarder,
 ) *ResponsesRepository {
 	return newResponsesRepository(
@@ -130,6 +132,7 @@ func NewResponsesRepositoryWithMaaSConnectionService(
 		newMaaSClient,
 		gatewayResolver,
 		maasConnectionService,
+		artifacts,
 		forwarders...,
 	)
 }
@@ -140,6 +143,7 @@ func newResponsesRepository(
 	newMaaSClient maas.ClientFactory,
 	gatewayResolver maas.GatewayHostResolver,
 	maasConnectionService MaaSConnectionService,
+	artifacts *S3Repository,
 	forwarders ...URLForwarder,
 ) *ResponsesRepository {
 	var urlForwarder URLForwarder
@@ -147,6 +151,7 @@ func newResponsesRepository(
 		urlForwarder = forwarders[0]
 	}
 	return &ResponsesRepository{
+		sourceArtifacts:       artifacts,
 		logger:                logger,
 		k8sService:            k8sService,
 		urlForwarder:          urlForwarder,

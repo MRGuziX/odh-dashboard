@@ -328,6 +328,7 @@ func NewApp(cfg config.EnvConfig, logger *slog.Logger) (*App, error) {
 			responsesFactory,
 			gatewayResolver,
 			maasConnection,
+			s3Repo,
 			pfManager,
 		)
 	} else {
@@ -337,6 +338,7 @@ func NewApp(cfg config.EnvConfig, logger *slog.Logger) (*App, error) {
 			responsesFactory,
 			gatewayResolver,
 			maasConnection,
+			s3Repo,
 		)
 	}
 	if routerCARefreshEnabled {

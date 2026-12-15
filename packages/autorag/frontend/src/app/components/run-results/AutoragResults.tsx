@@ -55,7 +55,11 @@ type AutoragResultsProps = {
   onViewCode?: (patternName: string, source: ViewCodeEntrySource) => void;
 };
 
-function AutoragResults({ onTryPattern, onViewCode }: AutoragResultsProps): React.JSX.Element {
+function AutoragResults({
+  promotion,
+  onTryPattern,
+  onViewCode,
+}: AutoragResultsProps): React.JSX.Element {
   const trackEvent = useTrackEvent();
   const { namespace, runId: routeRunId } = useParams<{ namespace: string; runId: string }>();
   const fetchS3File = useFetchS3File();

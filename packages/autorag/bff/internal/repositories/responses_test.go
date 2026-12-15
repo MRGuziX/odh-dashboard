@@ -112,6 +112,7 @@ func TestResponsesRepositoryPreparesGeneratedSecretBeforeResolvingClient(t *test
 				return nil
 			},
 		},
+		nil,
 	)
 
 	_, err := repo.resolveMaasClient(context.Background(), "test-ns", "generated")
